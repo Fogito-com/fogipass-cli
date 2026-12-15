@@ -35,8 +35,8 @@ generate a TOTP code, or pass a credential directly to a trusted program.
   system's keychain, with no plaintext-file fallback.
 - **Read-only by design.** Search and inspect metadata first. Secret fields are
   returned only when explicitly requested.
-- **Scoped and revocable.** Your own items by default, with connections you can
-  revoke from Fogito or the CLI.
+- **Scoped and revocable.** Your own items by default. You can also approve
+  read-only access to items shared with you and revoke the connection at any time.
 
 ## Quick start
 
@@ -72,7 +72,7 @@ npx fogipass-cli logout
 ```
 
 For repeatable automation, pin a reviewed version, for example
-`npx fogipass-cli@1.0.1 status`. Global installation and `npx` share the same
+`npx fogipass-cli@1.1.0 status`. Global installation and `npx` share the same
 OS-keychain connection for each environment. `npx` caches program files, not
 vault credentials. Installation also works with scripts disabled.
 
@@ -102,6 +102,28 @@ fogipass list --search "Hosting" --limit 20 --skip 0
 
 Supported limits are 5, 10, 20, 50 and 100.
 Search accepts up to 200 UTF-8 bytes; `--skip` accepts 0 through 100000.
+
+### Items shared with you
+
+Choose the scope in Fogito during browser approval. `own` (the default) includes
+only your items. `shared` includes your items **plus items shared with you**.
+It does not grant company-wide access. Only eligible administrators can
+approve the separate `company` scope.
+
+Upgrading does not change an existing connection. To switch scopes, run
+`fogipass logout`, then `fogipass login` and approve the new scope in the
+browser. Check the result with `fogipass status`.
+
+With `shared` scope, `list` and `get ITEM_ID` include two extra item fields:
+
+| Item | `can_manage` | `shared_read_only` |
+| --- | --- | --- |
+| Yours | `true` | `false` |
+| Shared with you | `false` | `true` |
+
+These flags describe the item, not write permissions in the CLI. All CLI
+access is read-only. Folder metadata is unchanged. Use the same `get ITEM_ID --field FIELD`,
+`totp` and `run` commands for incoming shares; their output is unchanged.
 
 ### Retrieve a password or code
 
@@ -149,7 +171,7 @@ Do not paste passwords into prompts, URLs, command arguments, logs or source cod
 
 | Area | Behavior |
 | --- | --- |
-| Scope | Your own items by default; administrators can explicitly approve company-wide access |
+| Scope | [Own items by default, own plus shared items, or administrator-only company access](#items-shared-with-you) |
 | Authorization | Every protected request rechecks current membership and permissions |
 | Expiry | Connections expire after seven days, or earlier if the backing Fogito session ends |
 | Revocation | Use **FogiPass Settings > Authorized connections** or `fogipass logout` |
@@ -162,8 +184,9 @@ company connections. After a connection expires, run `fogipass logout` and log i
 again. For manual browser authorization, use `fogipass login --no-browser` and
 open the displayed URL. Authorization codes are not included in URLs.
 
-The CLI cannot create, edit or delete vault items, export the vault, download
-attachments, retrieve authenticator seeds, or manage secure Sends.
+The CLI cannot create, edit, delete or share vault items, list recipients,
+manage sharing grants, use passkeys, export the vault, download attachments,
+retrieve authenticator seeds, or manage secure Sends.
 
 Connection tokens are bearer credentials. A compromised operating system,
 unlocked keychain or running Node process can expose them. These controls are

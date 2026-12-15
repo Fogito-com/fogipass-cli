@@ -9,9 +9,15 @@ test('keychain JSON roundtrip stores only required fields', async () => {
   const entry = { getPassword: async () => raw, setPassword: async text => { raw = text; }, deletePassword: async () => { raw = null; } };
   const credentials = new Credentials(entry);
   assert.equal(await credentials.load(), null);
-  await credentials.save({ ...value, extra: 'not-stored' });
-  assert.deepEqual(JSON.parse(raw), value); assert.deepEqual(await credentials.load(), value);
-  await credentials.delete(); assert.equal(await credentials.load(), null);
+  for (const scope of ['own', 'shared', 'company']) {
+    const approved = { ...value, scope };
+    await credentials.save({ ...approved, extra: 'not-stored' });
+    assert.deepEqual(JSON.parse(raw), approved); assert.deepEqual(await credentials.load(), approved);
+    await credentials.delete(); assert.equal(await credentials.load(), null);
+  }
+  raw = JSON.stringify({ ...value, scope: 'admin' });
+  await assert.rejects(credentials.load(), { code: 'invalid_credential' });
+  await assert.rejects(credentials.save({ ...value, scope: 'admin' }), { code: 'invalid_credential' });
 });
 
 test('locked, unavailable and malformed keychains never fall back to files', async () => {

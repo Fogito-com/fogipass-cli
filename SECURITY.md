@@ -22,6 +22,15 @@ The CLI is read-only. Authorize only connections you initiated, use the narrowes
 scope and revoke connections you no longer need. Never run untrusted programs with
 secrets provided by `fogipass run`, and remember that output from `--raw` is plaintext.
 
+The CLI advertises support for incoming shares, but only explicit browser
+approval selects the `shared` scope. It includes your items and incoming
+read-only shares, not company-wide access. Existing approvals do not expand.
+In this scope, missing or non-boolean item `can_manage` values stop the command
+before the affected item can be revealed. The derived `shared_read_only` flag
+is informational; neither flag authorizes a read or a write. The server checks
+access again at reveal time. Revocation cannot recall values already returned.
+No recipient lists, sharing controls or passkey operations are exposed.
+
 The npm client requires a native keychain, explicitly selecting Secret Service on
 Linux and rejecting native-library override/WASI environment flags. It does not
 read the legacy Python client's credentials. No plaintext configuration, token

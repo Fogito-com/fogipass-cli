@@ -21,7 +21,7 @@ test('fixed HTTPS endpoint, POST JSON, bearer header only, no redirects/cookies'
 
 test('only the exact read-only routes and environments are accepted', async () => {
   for (const env of ['evil', 'https://evil.invalid', 'constructor', '__proto__']) assert.throws(() => new Client(env));
-  for (const path of ['../vault/export', 'items/delete', 'items/list?token=x', 'https://evil.invalid']) await assert.rejects(new Client().request(path));
+  for (const path of ['../vault/export', 'items/delete', 'items/save', 'items/share', 'passkeys', 'items/list?token=x', 'https://evil.invalid']) await assert.rejects(new Client().request(path));
   for (const value of ['bad', `${token}\n`, '']) assert.throws(() => new Client('dev', value));
   assert.ok(TOKEN.test(token));
   await assert.rejects(new Client().request('status', { value: 'a'.repeat(8192) }));
@@ -101,6 +101,39 @@ test('metadata projections discard unexpected secret fields at every level', asy
   for (const change of [{ items: {} }, { count: -1 }, { folders: null }, { items: [{ ...item, name: { secret: true } }] }]) {
     assert.throws(() => metadataList({ items: [], count: 0, folders: [], ...change }));
   }
+});
+
+test('shared metadata requires a boolean before listing or revealing, independent of folders', async () => {
+  const id = 'a'.repeat(24);
+  const item = { id, revision: 'current' };
+  const folder = { id, name: 'Folder', can_manage: false };
+  assert.throws(() => metadataList({ items: [item], count: 1, folders: [] }, 'admin'), { code: 'invalid_response' });
+  assert.throws(() => new Client('dev', token, { scope: 'admin' }), { code: 'invalid_response' });
+  for (const change of [{}, { can_manage: null }, { can_manage: 0 }, { can_manage: 'false' }, { can_manage: [] }]) {
+    const invalid = { ...item, ...change };
+    const listing = { items: [{ ...item, can_manage: true }, invalid], count: 2, folders: [folder] };
+    assert.throws(() => metadataList(listing, 'shared'), { code: 'invalid_response' });
+    const calls = [];
+    const client = new Client('dev', token, { scope: 'shared', fetchImpl: async url => { calls.push(url); return ok(invalid); } });
+    await assert.rejects(client.field(id, 'password'), { code: 'invalid_response' });
+    assert.deepEqual(calls, ['https://dev.fogito.com/api/fogipass/cli/items/info']);
+  }
+  for (const scope of ['own', 'company']) {
+    const listing = { items: [item], count: 1, folders: [folder] };
+    assert.deepEqual(metadataList({ ...listing, items: [{ ...item, can_manage: false, shared_read_only: true }] }, scope), listing);
+  }
+});
+
+test('a revoked incoming share fails at reveal without retrying or returning data', async () => {
+  const id = 'a'.repeat(24);
+  const calls = [];
+  const client = new Client('dev', token, { scope: 'shared', fetchImpl: async url => {
+    calls.push(url);
+    if (url.endsWith('items/info')) return ok({ id, revision: 'current', can_manage: false });
+    return new Response(JSON.stringify({ value: 'must-not-print' }), { status: 403 });
+  } });
+  await assert.rejects(client.field(id, 'password'), { code: 'access_denied' });
+  assert.deepEqual(calls.map(url => url.split('/').at(-1)), ['info', 'reveal']);
 });
 
 test('gateway HTML/empty errors preserve HTTP status without echoing response content', async () => {

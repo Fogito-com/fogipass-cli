@@ -43,6 +43,25 @@ test('browser login stores credential without printing it, using server approval
   assert.ok(state.err.includes(device.user_code)); assert.ok(!(state.out + state.err).includes(token));
   assert.ok(!state.err.includes(device.device_code)); assert.equal(JSON.parse(state.out).scope, 'own');
   assert.deepEqual(state.calls.map(call => call.path), ['device/start', 'device/poll', 'device/poll']);
+  assert.deepEqual(state.calls[0].values, { name: 'Fixture', supports_shared: true });
+  assert.deepEqual(state.calls[1].values, { device_code: device.device_code });
+});
+
+test('only browser approval selects the scope; status must agree with the stored approval', async () => {
+  assert.throws(() => parse(['login', '--scope', 'shared']));
+  for (const scope of ['shared', 'company']) {
+    const state = fixture([device, { ...authorized, scope }]);
+    assert.equal(await main(['login', '--no-browser'], state.context), 0);
+    assert.equal(state.saved.scope, scope);
+    assert.deepEqual(JSON.parse(state.out), { connected: true, environment: 'production', scope, expires_at: saved.expires_at });
+  }
+  for (const scope of ['admin', 'company', 'own', null]) {
+    const state = fixture([{ name: 'Fixture', owner_name: 'Synthetic owner', scope, expires_at: saved.expires_at }]);
+    state.saved = { ...saved, scope: 'shared' };
+    assert.equal(await main(['status'], state.context), 1);
+    assert.equal(JSON.parse(state.err).error, 'invalid_response');
+    assert.equal(state.out, '');
+  }
 });
 
 test('no-browser, rate limiting, denied approval and timeout', async () => {
@@ -170,6 +189,8 @@ test('invalid commands and API input bounds fail before opening the keychain or 
     ['run', '--env', `X=${id}:password`, '--', 'example', 'bad\0arg'],
     ['run', '--env', `NODE_OPTIONS=${id}:password`, '--', 'example'],
     ['get', id, '--field', 'totp'], ['get', id, '--field', ''],
+    ['get', id, '--field', 'totp_seed'], ['get', id, '--field', 'passkeys'],
+    ['run', '--env', `X=${id}:passkey`, '--', 'example'],
     ['list', '--skip', '100001'], ['list', '--search', 'x'.repeat(201)],
     ['login', '--name', '\u00e6'.repeat(41)],
   ]) {

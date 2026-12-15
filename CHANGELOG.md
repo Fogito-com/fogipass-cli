@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.1.0 - Unreleased
+
+- Advertise support for the browser-approved `shared` scope: your own items
+  plus read-only incoming shares, without company-wide access. Existing
+  connections keep their approved scope.
+- Show `can_manage` and `shared_read_only` in `list` and metadata-only `get`
+  for shared connections only. Reject missing or malformed ownership flags.
+  Folder metadata is unchanged, as is output for `own` and `company`.
+- Read incoming shares with the existing explicit field, TOTP and `run`
+  commands. The CLI remains read-only and does not manage grants.
+
 ## 1.0.1 - 2026-11-04
 
 - Correct the 1.0.0 metadata validator to accept the API's `folder_id: null` for
