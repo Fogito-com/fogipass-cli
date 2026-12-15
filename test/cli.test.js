@@ -43,7 +43,7 @@ test('browser login stores credential without printing it, using server approval
   assert.ok(state.err.includes(device.user_code)); assert.ok(!(state.out + state.err).includes(token));
   assert.ok(!state.err.includes(device.device_code)); assert.equal(JSON.parse(state.out).scope, 'own');
   assert.deepEqual(state.calls.map(call => call.path), ['device/start', 'device/poll', 'device/poll']);
-  assert.deepEqual(state.calls[0].values, { name: 'Fixture', supports_shared: true });
+  assert.deepEqual(state.calls[0].values, { name: 'Fixture', supports_shared: true, supports_persistent: true });
   assert.deepEqual(state.calls[1].values, { device_code: device.device_code });
 });
 
@@ -64,6 +64,33 @@ test('only browser approval selects the scope; status must agree with the stored
   }
 });
 
+test('login and status preserve explicit null or a legacy expiry without adding fields', async () => {
+  for (const expires_at of [null, '2030-03-01T00:00:00+01:00']) {
+    const login = fixture([device, { ...authorized, expires_at }]);
+    assert.equal(await main(['login'], login.context), 0);
+    assert.match(login.err, /until revoked/);
+    assert.equal(login.saved.expires_at, expires_at);
+    assert.deepEqual(JSON.parse(login.out), { connected: true, environment: 'production', scope: 'own', expires_at });
+    const data = { name: 'Fixture', owner_name: 'Synthetic owner', scope: 'own', expires_at };
+    const status = fixture([data]); status.saved = login.saved;
+    assert.equal(await main(['status'], status.context), 0);
+    assert.deepEqual(JSON.parse(status.out), data);
+  }
+});
+
+test('missing or malformed expiry is not a persistent approval', async () => {
+  for (const expires_at of [undefined, '', false, 0, '0', 'null', '2030-02-30T12:00:00Z', [], {}]) {
+    const reply = { ...authorized, expires_at };
+    if (expires_at === undefined) delete reply.expires_at;
+    const login = fixture([device, reply]);
+    assert.equal(await main(['login'], login.context), 1);
+    assert.equal(login.saved, null); assert.equal(login.out, '');
+    const status = fixture([{ ...reply, name: 'Fixture', owner_name: 'Synthetic owner' }]); status.saved = saved;
+    assert.equal(await main(['status'], status.context), 1);
+    assert.equal(JSON.parse(status.err).error, 'invalid_response'); assert.equal(status.out, '');
+  }
+});
+
 test('no-browser, rate limiting, denied approval and timeout', async () => {
   const state = fixture([device, new CliError('rate_limited', 'Wait', 429), authorized]);
   assert.equal(await main(['login', '--no-browser'], state.context), 0); assert.equal(state.opened.length, 0);
@@ -75,7 +102,7 @@ test('no-browser, rate limiting, denied approval and timeout', async () => {
 });
 
 test('malformed authorization data never opens untrusted URL or stores invalid tokens', async () => {
-  for (const change of [{ verification_uri: 'https://evil.invalid' }, { user_code: '\x1b[2J' }, { device_code: 'bad' }, { interval: 0 }, { expires_in: 999999 }]) {
+  for (const change of [{ verification_uri: 'https://evil.invalid' }, { user_code: '\x1b[2J' }, { device_code: 'bad' }, { interval: 0 }, { expires_in: null }, { expires_in: 999999 }]) {
     const state = fixture([{ ...device, ...change }]);
     assert.equal(await main(['login'], state.context), 1); assert.equal(state.opened.length, 0); assert.equal(state.saved, null);
   }
@@ -113,6 +140,43 @@ test('logout removes keychain only after success or already-revoked response', a
     assert.equal(await main(['logout'], state.context), unavailable ? 1 : 0);
     assert.equal(state.deleted, unavailable ? 0 : 1);
   }
+});
+
+test('stale sessions stop reads and logout without discarding the pairing; only confirmed expiry is terminal', async t => {
+  let error_code = 'authentication_required';
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async url => {
+    calls.push(url);
+    if (url.endsWith('items/info')) return Response.json({ status: 'success', data: { id, revision: 'current' } });
+    return Response.json({ status: 'error', error_code, description: 'must-not-print' }, { status: 401 });
+  });
+  const state = fixture();
+  delete state.context.clientFactory;
+  const pairing = { ...saved, expires_at: null };
+  state.saved = pairing;
+  let started = false;
+  state.context.child = async () => { started = true; return 0; };
+  for (const args of [['status'], ['run', '--env', `X=${id}:password`, '--', 'example'], ['logout']]) {
+    state.err = '';
+    assert.equal(await main(args, state.context), 1);
+    const error = JSON.parse(state.err);
+    assert.equal(error.error, 'authentication_required');
+    assert.match(error.message, /same owner.*same company.*Settings > Authorized connections > Refresh session/);
+    assert.doesNotMatch(state.err, /must-not-print|fogipass logout/);
+    assert.equal(state.saved, pairing); assert.equal(state.out, ''); assert.equal(state.deleted, 0);
+  }
+  assert.equal(started, false);
+  assert.deepEqual(calls.map(url => url.split('/').at(-1)), ['status', 'info', 'reveal', 'logout']);
+  error_code = undefined;
+  assert.equal(await main(['logout'], state.context), 1);
+  assert.equal(state.saved, pairing);
+  error_code = 'connection_expired';
+  state.err = '';
+  assert.equal(await main(['status'], state.context), 1);
+  assert.equal(JSON.parse(state.err).error, 'connection_expired');
+  assert.match(state.err, /fogipass logout/);
+  assert.equal(await main(['logout'], state.context), 0);
+  assert.equal(state.deleted, 1);
 });
 
 test('status is projected and missing/revoked connection fails closed', async () => {

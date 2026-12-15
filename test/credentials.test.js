@@ -10,7 +10,7 @@ test('keychain JSON roundtrip stores only required fields', async () => {
   const credentials = new Credentials(entry);
   assert.equal(await credentials.load(), null);
   for (const scope of ['own', 'shared', 'company']) {
-    const approved = { ...value, scope };
+    const approved = { ...value, scope, expires_at: scope === 'own' ? value.expires_at : null };
     await credentials.save({ ...approved, extra: 'not-stored' });
     assert.deepEqual(JSON.parse(raw), approved); assert.deepEqual(await credentials.load(), approved);
     await credentials.delete(); assert.equal(await credentials.load(), null);
@@ -18,6 +18,15 @@ test('keychain JSON roundtrip stores only required fields', async () => {
   raw = JSON.stringify({ ...value, scope: 'admin' });
   await assert.rejects(credentials.load(), { code: 'invalid_credential' });
   await assert.rejects(credentials.save({ ...value, scope: 'admin' }), { code: 'invalid_credential' });
+});
+
+test('invalid or missing keychain expiry cannot become an until-revoked credential', async () => {
+  for (const expires_at of [undefined, false, 0, '', 'null', 'not-a-date', '2030-02-29T00:00:00Z']) {
+    const invalid = { ...value, expires_at };
+    const credentials = new Credentials({ getPassword: async () => JSON.stringify(invalid) });
+    await assert.rejects(credentials.load(), { code: 'invalid_credential' });
+    await assert.rejects(credentials.save(invalid), { code: 'invalid_credential' });
+  }
 });
 
 test('locked, unavailable and malformed keychains never fall back to files', async () => {

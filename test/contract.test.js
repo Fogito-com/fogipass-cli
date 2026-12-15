@@ -13,7 +13,7 @@ const fixtures = { login: 'password', card: 'number', identity: 'address1', note
 for (const [type, field] of Object.entries(fixtures)) {
   for (const [scope, folder] of [['own', null], ['own', folderId], ['company', folderId], ['shared', null]]) {
     test(`complete API/CLI contract: ${scope}, ${type}, ${folder ? 'assigned folder' : 'no folder'}`, async t => {
-      const saved = { access_token: token, scope, expires_at: '2030-01-01T00:00:00Z' };
+      const saved = { access_token: token, scope, expires_at: scope === 'own' ? '2030-01-01T00:00:00Z' : null };
       const item = { id, type, name: 'Synthetic item', owner_id: 'e'.repeat(24), owner_name: 'Synthetic owner',
         folder_id: folder, revision: 'f'.repeat(32), has_totp: type === 'login', created_at: timestamp, updated_at: timestamp };
       const items = [item];

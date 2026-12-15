@@ -2,6 +2,11 @@
 
 ## 1.1.0 - Unreleased
 
+- Support browser approvals that last until revoked (`expires_at: null`).
+  Existing dated approvals retain their expiry. Missing or invalid expiry
+  values are rejected.
+- Keep the local pairing when a stale Fogito session requires a web refresh.
+  Expired or revoked connections still require a new approval.
 - Advertise support for the browser-approved `shared` scope: your own items
   plus read-only incoming shares, without company-wide access. Existing
   connections keep their approved scope.

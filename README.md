@@ -53,7 +53,8 @@ fogipass login --name "My workstation"
 
 Login opens Fogito in your browser. Sign in if needed, enter the code displayed
 in your terminal, and review the account, company and scope before approving.
-Only approve a connection you initiated yourself.
+Only approve a connection you initiated yourself. New approvals last **until
+revoked**. The login code still expires after ten minutes.
 
 ```sh
 fogipass status
@@ -173,16 +174,26 @@ Do not paste passwords into prompts, URLs, command arguments, logs or source cod
 | --- | --- |
 | Scope | [Own items by default, own plus shared items, or administrator-only company access](#items-shared-with-you) |
 | Authorization | Every protected request rechecks current membership and permissions |
-| Expiry | Connections expire after seven days, or earlier if the backing Fogito session ends |
+| Approval | New connections last until revoked (`expires_at: null`); existing dated approvals keep their expiry |
 | Revocation | Use **FogiPass Settings > Authorized connections** or `fogipass logout` |
 | Local storage | Connection credential in the native OS keychain; no plaintext config file or local vault cache |
 | Browser session | Never transferred to the CLI; no localhost callback or listener |
 | Encryption | FogiPass uses server-managed encryption, not zero-knowledge encryption |
 
 Employees can view and revoke their own connections. Administrators can revoke
-company connections. After a connection expires, run `fogipass logout` and log in
-again. For manual browser authorization, use `fogipass login --no-browser` and
+company connections. For manual browser authorization, use `fogipass login --no-browser` and
 open the displayed URL. Authorization codes are not included in URLs.
+
+### Session recovery
+
+`fogipass status` reports the approval's expiry, not the lifetime of your
+Fogito session. Every protected operation still requires online authorization.
+
+- **`authentication_required`**: The session is stale. Keep the pairing.
+  Sign in to FogiPass on the web as the same owner in the same company, select
+  **Settings > Authorized connections > Refresh session**, then retry the command.
+- **`connection_expired`**: The approval expired or was revoked. It cannot be
+  refreshed. Run `fogipass logout`, then `fogipass login` for a new approval.
 
 The CLI cannot create, edit, delete or share vault items, list recipients,
 manage sharing grants, use passkeys, export the vault, download attachments,

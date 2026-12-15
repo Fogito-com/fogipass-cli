@@ -152,7 +152,7 @@ test('malformed JSON and invalid UTF-8 are response errors, not printable values
 });
 
 test('invalid TOTP sizes and timing fail closed', async () => {
-  for (const change of [{ code: '1234567' }, { period: 0 }, { period: 121 }, { server_time: '100' }, { expires_at: 100 }, { expires_at: 131 }]) {
+  for (const change of [{ code: '1234567' }, { period: 0 }, { period: 121 }, { server_time: '100' }, { expires_at: null }, { expires_at: 100 }, { expires_at: 131 }]) {
     const client = new Client();
     client.request = async path => path === 'items/info' ? { id: 'a'.repeat(24), revision: 'current' }
       : { totp: { code: '123456', period: 30, server_time: 100, expires_at: 120, ...change } };

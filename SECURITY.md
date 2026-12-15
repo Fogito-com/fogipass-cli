@@ -18,6 +18,18 @@ It stores that credential in the native OS keychain, not a configuration file.
 Search and metadata commands do not return secret fields. Retrieving a secret or
 TOTP code requires an explicit command and live server-side authorization.
 
+New browser approvals last until revoked. Only an explicit `expires_at: null`
+indicates an approval without a fixed expiry. Existing dated connections keep
+their original deadline. Neither persistent approval nor refreshing the backing
+Fogito session extends a pending login code or TOTP, changes scope, or permits
+offline access.
+
+Authentication failures stop the command. For `authentication_required`, the
+pairing stays in the keychain. The same owner must sign in to the same company
+on the web and use **FogiPass Settings > Authorized connections > Refresh session**.
+The CLI cannot refresh a session. An expired or revoked approval
+(`connection_expired`) requires a new browser approval.
+
 The CLI is read-only. Authorize only connections you initiated, use the narrowest
 scope and revoke connections you no longer need. Never run untrusted programs with
 secrets provided by `fogipass run`, and remember that output from `--raw` is plaintext.

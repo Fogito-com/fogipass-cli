@@ -10,7 +10,7 @@ const value = { access_token: `${'a'.repeat(24)}.${'b'.repeat(64)}`, expires_at:
 try {
   assert.equal(await credentials.load(), null);
   for (const scope of ['own', 'shared', 'company']) {
-    const approved = { ...value, scope };
+    const approved = { ...value, scope, expires_at: scope === 'own' ? value.expires_at : null };
     await credentials.save(approved);
     assert.deepEqual(await credentials.load(), approved);
     await credentials.delete();
