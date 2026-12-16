@@ -50,8 +50,12 @@ environment variable, installation script or browser session export is used.
 Only fixed production/DEV HTTPS origins are allowed; redirects are rejected,
 responses are size/time bounded and error output does not echo server/native errors.
 Metadata output also uses a client-side field allowlist. Keychain writes are read
-back before login succeeds; failed persistence triggers a revocation attempt.
-If that attempt cannot reach Fogito, revoke the connection in Settings.
+back before login succeeds. If login fails or is cancelled after receiving a
+valid device-bound token, the CLI attempts to revoke it. An in-flight poll
+may take up to 30 seconds to finish before cleanup. If the response is lost
+or revocation cannot be confirmed, check Authorized connections in Settings
+and revoke the unused approval. Logout requires a positive server result or
+confirmed expiry and checks keychain deletion before reporting success.
 
 Run only one login/logout operation per environment at a time. A login rechecks
 the keychain after browser approval, but OS keychain reads and writes are not an
@@ -63,6 +67,11 @@ strings cannot be reliably zeroized; this is not a promise of immediate memory
 erasure. Cancellation stops the direct child, not detached descendants. Secret
 output is always deliberate, including JSON output from `get --field` and `totp`,
 not only `--raw`. The recipient process is responsible for its own output handling.
+The CLI rejects known unsafe Node tracing modes, but cannot stop a wrapper,
+package manager or child process from logging its environment. Disable tracing
+before starting any of them. A raw pipe is not sanitized; do not forward it
+to a terminal. If a debug log captured secrets, restrict access to the log
+and rotate the affected credentials.
 
 The npm package has an explicit file allowlist. Runtime dependency versions are
 pinned. Publication is manual initially; the subsequent GitHub workflow uses OIDC,

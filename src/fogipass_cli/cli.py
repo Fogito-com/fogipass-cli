@@ -8,7 +8,7 @@ import sys
 import time
 import webbrowser
 
-from .client import Client, ApiError, metadata_list, validate_field
+from .client import Client, ApiError, TOKEN, metadata_list, validate_field
 from .credentials import Credentials, CredentialError, credential
 
 
@@ -16,9 +16,29 @@ def emit(value, raw=False):
     if raw:
         if not isinstance(value, str):
             raise ValueError("Raw output requires a text value")
+        if sys.stdout.isatty() and re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]|\r(?!\n)", value):
+            raise ApiError("unsafe_terminal_output", "Value contains terminal controls. Use JSON or pipe --raw to a trusted program.")
         sys.stdout.write(value)
     else:
         print(json.dumps(value, ensure_ascii=True))
+
+
+def revoke(client):
+    try:
+        if client.request("logout").get("ok") is not True:
+            raise ApiError("revocation_unconfirmed", "Revocation not confirmed. Retry logout or revoke in FogiPass Settings.")
+    except ApiError as error:
+        if error.status != 401 or error.code != "connection_expired":
+            raise
+
+
+def remove_revoked(credentials, token):
+    current = credentials.load()
+    if current is None:
+        return
+    if current.get("access_token") != token:
+        raise CredentialError("A different connection is now stored. Check fogipass status.")
+    credentials.delete()
 
 
 def login(args, credentials):
@@ -35,9 +55,9 @@ def login(args, credentials):
     if device.get("verification_uri") != uri or not isinstance(device.get("user_code"), str) or not re.fullmatch(r"[A-F0-9]{4}(-[A-F0-9]{4}){2}", device["user_code"]) or not isinstance(device.get("device_code"), str) or not re.fullmatch(r"[a-f0-9]{64}", device["device_code"]) or type(device.get("expires_in")) is not int or not 1 <= device["expires_in"] <= 600 or device.get("interval") != 5:
         raise ApiError("invalid_response", "Invalid authorization response.")
     print(f"Open {uri}\nEnter this code on the authorization page: {device['user_code']}\nOnly approve the login you started here.", file=sys.stderr)
+    deadline = time.monotonic() + min(int(device["expires_in"]), 600)
     if not args.no_browser:
         webbrowser.open(uri, new=2)
-    deadline = time.monotonic() + min(int(device["expires_in"]), 600)
     while time.monotonic() < deadline:
         time.sleep(5)
         if time.monotonic() >= deadline:
@@ -53,19 +73,31 @@ def login(args, credentials):
             continue
         if result.get("state") != "authorized":
             raise ApiError("authorization_denied", "Connection was not authorized.")
-        value = credential(result)
-        token = value["access_token"]
-        if result.get("token_type") != "Bearer" or token != str(result.get("connection_id", "")) + "." + device["device_code"]:
+        token = result.get("access_token")
+        if not isinstance(token, str) or not re.fullmatch(TOKEN, token) or not token.endswith("." + device["device_code"]):
             raise ApiError("invalid_response", "Invalid authorization response.")
+        attempted = False
         try:
+            value = credential(result)
+            if result.get("token_type") != "Bearer" or result.get("connection_id") != token.split(".")[0]:
+                raise ApiError("invalid_response", "Invalid authorization response.")
             if credentials.load():
                 raise CredentialError("Another connection was saved during authorization. Check fogipass status.")
+            if time.monotonic() >= deadline:
+                raise ApiError("authorization_expired", "Authorization timed out. Run fogipass login again.")
+            attempted = True
             credentials.save(value)
-        except CredentialError:
+            if time.monotonic() >= deadline:
+                raise ApiError("authorization_expired", "Authorization timed out. Run fogipass login again.")
+        except (CredentialError, ApiError, KeyboardInterrupt):
             try:
-                Client(args.environment, token).request("logout")
+                revoke(Client(args.environment, token))
+                if attempted:
+                    remove_revoked(credentials, token)
             except ApiError:
-                print("Revoke this connection in FogiPass Settings; local credential storage failed.", file=sys.stderr)
+                print("Revoke this connection in FogiPass Settings; automatic revocation could not be confirmed.", file=sys.stderr)
+            except CredentialError:
+                print("Approval revoked. Check the local keychain with fogipass status.", file=sys.stderr)
             raise
         emit({"connected": True, "environment": args.environment, "scope": result["scope"], "expires_at": result["expires_at"]})
         return
@@ -79,7 +111,9 @@ def binding(value):
     name, item, field = match.groups()
     validate_field(field)
     upper = name.upper()
-    if upper in {"PATH", "PATHEXT", "COMSPEC", "SYSTEMROOT", "WINDIR", "HOME", "BASH_ENV", "ENV", "SHELLOPTS", "IFS", "ZDOTDIR"} or upper.startswith(("LD_", "DYLD_", "NODE_", "NAPI_RS_", "PYTHON", "GIT_", "NPM_", "BASH_FUNC_")):
+    if upper in {"PATH", "PATHEXT", "COMSPEC", "SYSTEMROOT", "WINDIR", "HOME", "BASH_ENV", "ENV", "SHELLOPTS", "IFS", "ZDOTDIR",
+                 "BASHOPTS", "RUBYOPT", "RUBYLIB", "PERL5OPT", "PERL5LIB", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS",
+                 "JDK_JAVA_OPTIONS", "GCONV_PATH", "SSLKEYLOGFILE"} or upper.startswith(("LD_", "DYLD_", "NODE_", "NAPI_RS_", "PYTHON", "GIT_", "NPM_", "BASH_FUNC_")):
         raise ValueError("Runtime-control environment variables cannot contain vault values")
     return name, item, field
 
@@ -114,16 +148,15 @@ def main():
             raise CredentialError("Not connected. Run fogipass login.")
         client = Client(args.environment, saved["access_token"])
         if args.command == "logout":
-            try:
-                client.request("logout")
-            except ApiError as error:
-                if error.status != 401:
-                    raise  # Keep the local token so a failed revocation can be retried.
-            credentials.delete(); emit({"connected": False})
+            revoke(client)
+            remove_revoked(credentials, saved["access_token"])
+            emit({"connected": False})
         elif args.command == "status":
             status = client.request("status")
             if any(not isinstance(status.get(key), str) for key in ("name", "owner_name", "scope", "expires_at")):
                 raise ValueError("Invalid status response")
+            if status["scope"] != saved["scope"] or status["expires_at"] != saved["expires_at"]:
+                raise ValueError("Changed approval")
             emit({key: status[key] for key in ("name", "owner_name", "scope", "expires_at")})
         elif args.command == "list":
             emit(metadata_list(client.request("items/list", {"search": args.search, "limit": args.limit, "skip": args.skip})))
@@ -144,10 +177,11 @@ def main():
                 raise ValueError("Duplicate environment variable")
             env = os.environ.copy()
             values = {}
+            revisions = {}
             try:
                 for name, item, field in bindings:
                     if (item, field) not in values:
-                        values[item, field] = client.field(item, field)
+                        values[item, field] = client.field(item, field, revisions=revisions)
                     value = values[item, field]
                     if not isinstance(value, str) or "\x00" in value:
                         raise ValueError("This field cannot be passed as an environment variable")
@@ -158,14 +192,14 @@ def main():
                 completed = subprocess.run(program, env=env, shell=False)
                 raise SystemExit(completed.returncode if completed.returncode >= 0 else 128 - completed.returncode)
             finally:
-                env.clear(); values.clear()
+                env.clear(); values.clear(); revisions.clear()
     except (ApiError, CredentialError, ValueError, OSError, KeyError, TypeError) as error:
         # JSON escaping prevents names/error text from injecting terminal control sequences.
         message = str(error) if isinstance(error, (ApiError, CredentialError)) else "The operation failed. Check the arguments, connection and OS keychain."
         print(json.dumps({"error": getattr(error, "code", "cli_error"), "message": message}, ensure_ascii=True), file=sys.stderr)
         raise SystemExit(1)
     except KeyboardInterrupt:
-        print("Cancelled. Any pending authorization expires after 10 minutes.", file=sys.stderr)
+        print("Cancelled. Review interrupted authorizations in FogiPass Settings.", file=sys.stderr)
         raise SystemExit(130)
 
 

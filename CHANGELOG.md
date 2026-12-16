@@ -1,6 +1,19 @@
 # Changelog
 
-## 1.1.0 - Unreleased
+## 1.1.1 - Unreleased
+
+- Stop before opening the keychain when unsafe Node debugging or disabled
+  certificate checks are detected. Reject additional runtime-control bindings.
+- Protect interactive terminals from control characters in raw field values.
+  Keep JSON and direct pipes usable for automation.
+- Revoke interrupted or malformed approvals when a bound token is available.
+  Confirm server revocation and check local deletion before reporting logout.
+- Validate approval identifiers and expiry more strictly. Suppress cancelled
+  reads, and use one revision per item within each `run` command.
+- Apply relevant fixes to the legacy Python source, which is not part of npm.
+  See [the review](docs/SECURITY_REVIEW.md) for scope and limitations.
+
+## 1.1.0 - 2026-12-16
 
 - Support browser approvals that last until revoked (`expires_at: null`).
   Existing dated approvals retain their expiry. Missing or invalid expiry

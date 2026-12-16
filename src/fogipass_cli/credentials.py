@@ -78,5 +78,7 @@ class Credentials:
         try:
             if self.backend.get_password(SERVICE, self.environment) is not None:
                 self.backend.delete_password(SERVICE, self.environment)
+                if self.backend.get_password(SERVICE, self.environment) is not None:
+                    raise ValueError()
         except Exception as error:
             raise CredentialError("Could not remove the connection from the OS keychain.") from error

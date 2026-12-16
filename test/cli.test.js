@@ -7,7 +7,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 
 const id = 'a'.repeat(24), token = `${id}.${'b'.repeat(64)}`;
 const saved = { access_token: token, scope: 'own', expires_at: '2030-01-01T00:00:00Z' };
@@ -82,12 +82,21 @@ test('missing or malformed expiry is not a persistent approval', async () => {
   for (const expires_at of [undefined, '', false, 0, '0', 'null', '2030-02-30T12:00:00Z', [], {}]) {
     const reply = { ...authorized, expires_at };
     if (expires_at === undefined) delete reply.expires_at;
-    const login = fixture([device, reply]);
+    const login = fixture([device, reply, { ok: true }]);
     assert.equal(await main(['login'], login.context), 1);
+    assert.equal(login.calls.at(-1).path, 'logout');
     assert.equal(login.saved, null); assert.equal(login.out, '');
     const status = fixture([{ ...reply, name: 'Fixture', owner_name: 'Synthetic owner' }]); status.saved = saved;
     assert.equal(await main(['status'], status.context), 1);
     assert.equal(JSON.parse(status.err).error, 'invalid_response'); assert.equal(status.out, '');
+  }
+});
+
+test('status rejects a changed approval lifetime, not equivalent timestamps', async () => {
+  for (const [expires_at, expected] of [[null, 1], ['2031-01-01T00:00:00Z', 1], ['2030-01-01T01:00:00+01:00', 0]]) {
+    const state = fixture([{ name: 'Test', owner_name: 'Me', scope: 'own', expires_at }]);
+    state.saved = saved;
+    assert.equal(await main(['status'], state.context), expected);
   }
 });
 
@@ -113,7 +122,7 @@ test('malformed authorization data never opens untrusted URL or stores invalid t
 });
 
 test('keychain write failure revokes newly approved connection', async () => {
-  const state = fixture([device, authorized, {}]);
+  const state = fixture([device, authorized, { ok: true }]);
   state.credentials.save = async () => { throw new CliError('keychain_unavailable', 'Locked'); };
   assert.equal(await main(['login'], state.context), 1);
   assert.equal(state.calls.at(-1).path, 'logout'); assert.equal(state.calls.at(-1).credential, token);
@@ -134,12 +143,24 @@ test('existing login is not overwritten and failed probe never starts authorizat
 });
 
 test('logout removes keychain only after success or already-revoked response', async () => {
-  for (const response of [{ revoked: true }, new CliError('connection_expired', 'Revoked', 401), new CliError('unavailable', 'Offline', 503)]) {
+  for (const response of [{ ok: true }, new CliError('connection_expired', 'Revoked', 401), new CliError('unavailable', 'Offline', 503)]) {
     const state = fixture([response]); state.saved = saved;
     const unavailable = response.status === 503;
     assert.equal(await main(['logout'], state.context), unavailable ? 1 : 0);
     assert.equal(state.deleted, unavailable ? 0 : 1);
   }
+});
+
+test('logout must confirm revocation and must not remove a replacement connection', async () => {
+  for (const reply of [{}, { ok: false }, { ok: 'true' }]) {
+    const state = fixture([reply]); state.saved = saved;
+    assert.equal(await main(['logout'], state.context), 1);
+    assert.equal(state.saved, saved); assert.equal(state.out, '');
+  }
+  const state = fixture([{ ok: true }]); let loads = 0;
+  state.credentials.load = async () => ++loads === 1 ? saved : { ...saved, access_token: token.replaceAll('b', 'c') };
+  assert.equal(await main(['logout'], state.context), 1);
+  assert.equal(state.deleted, 0); assert.equal(state.out, '');
 });
 
 test('stale sessions stop reads and logout without discarding the pairing; only confirmed expiry is terminal', async t => {
@@ -177,6 +198,20 @@ test('stale sessions stop reads and logout without discarding the pairing; only 
   assert.match(state.err, /fogipass logout/);
   assert.equal(await main(['logout'], state.context), 0);
   assert.equal(state.deleted, 1);
+});
+
+test('a contradictory HTTP 401 cannot discard a connection', async t => {
+  const state = fixture(); state.saved = saved;
+  delete state.context.clientFactory;
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ status: 'success', error_code: 'connection_expired' }, { status: 401 }));
+  assert.equal(await main(['logout'], state.context), 1);
+  assert.equal(state.saved, saved); assert.equal(state.out, '');
+});
+
+test('additional interpreter and logging options are not secret destinations', () => {
+  for (const name of ['RUBYOPT', 'PERL5OPT', 'JDK_JAVA_OPTIONS', 'JAVA_TOOL_OPTIONS', '_JAVA_OPTIONS', 'SSLKEYLOGFILE']) {
+    assert.throws(() => binding(name + '=' + id + ':password'), { code: 'invalid_arguments' });
+  }
 });
 
 test('status is projected and missing/revoked connection fails closed', async () => {
@@ -267,7 +302,7 @@ test('invalid commands and API input bounds fail before opening the keychain or 
 });
 
 test('a login saved while browser approval was pending is preserved; the new approval is revoked', async () => {
-  const state = fixture([device, authorized, {}]); let reads = 0;
+  const state = fixture([device, authorized, { ok: true }]); let reads = 0;
   state.credentials.load = async () => ++reads === 1 ? null : saved;
   state.credentials.save = async () => assert.fail('Must not overwrite another connection');
   assert.equal(await main(['login'], state.context), 1);
@@ -275,11 +310,134 @@ test('a login saved while browser approval was pending is preserved; the new app
 });
 
 test('cancellation after approval but before keychain save revokes that approval', async () => {
-  const controller = new AbortController(); const state = fixture([device, authorized, {}]);
+  const controller = new AbortController(); const state = fixture([device, authorized, { ok: true }]);
   state.context.signal = controller.signal;
-  state.context.sleep = async () => { controller.abort(); };
+  let loads = 0;
+  state.credentials.load = async () => { if (++loads === 2) controller.abort(); return null; };
+  state.credentials.save = async () => { state.saved = saved; };
   assert.equal(await main(['login'], state.context), 130);
-  assert.equal(state.saved, null); assert.equal(state.calls.at(-1).path, 'logout');
+  assert.equal(state.saved, null); assert.equal(state.deleted, 0); assert.equal(state.calls.at(-1).path, 'logout');
+});
+
+test('interrupted or late keychain write revokes the approval and removes only a confirmed revoked token', async () => {
+  for (const mode of ['cancel', 'late', 'offline']) {
+    const controller = new AbortController();
+    const state = fixture([device, authorized, { ok: mode !== 'offline' }]);
+    state.context.signal = controller.signal;
+    state.credentials.save = async value => {
+      state.saved = value;
+      if (mode === 'late') state.time = 601000;
+      else controller.abort();
+    };
+    assert.equal(await main(['login'], state.context), mode === 'late' ? 1 : 130);
+    assert.equal(state.calls.at(-1).path, 'logout');
+    assert.equal(state.saved, mode === 'offline' ? authorized : null);
+    assert.equal(state.out, ''); assert.ok(!state.err.includes(token));
+    if (mode === 'offline') assert.match(state.err, /Revoke this connection/);
+  }
+});
+
+test('malformed challenges and unbound grants cannot be accepted or sent to logout', async () => {
+  for (const change of [{ user_code: [device.user_code] }, { device_code: [device.device_code] }]) {
+    const state = fixture([{ ...device, ...change }, authorized]);
+    assert.equal(await main(['login'], state.context), 1);
+    assert.equal(state.opened.length, 0); assert.equal(state.calls.length, 1);
+  }
+  for (const access_token of [[token], token.replaceAll('b', 'c')]) {
+    const state = fixture([device, { ...authorized, access_token }]);
+    assert.equal(await main(['login'], state.context), 1);
+    assert.equal(state.calls.length, 2); assert.equal(state.saved, null);
+  }
+});
+
+test('raw terminal output rejects control sequences; pipes and JSON preserve the original value', () => {
+  for (const value of ['abc\x1b[2J', 'abc\x9b2J', 'abc\rdef', 'abc\u202edef', 'abc\b']) {
+    const state = fixture();
+    const terminal = { ...state.context.stdout, isTTY: true };
+    assert.throws(() => output(value, terminal, true), { code: 'unsafe_terminal_output' });
+    assert.equal(state.out, '');
+    output(value, state.context.stdout, true);
+    assert.equal(state.out, value);
+    state.out = ''; output(value, terminal);
+    assert.equal(JSON.parse(state.out), value); assert.ok(!state.out.includes(value));
+  }
+  const state = fixture();
+  output('one\r\ntwo\tthree', { ...state.context.stdout, isTTY: true }, true);
+  assert.equal(state.out, 'one\r\ntwo\tthree');
+});
+
+test('unsafe Node settings stop run before the keychain opens, including wildcard debugging', () => {
+  const script = [
+    "import { main } from './lib/cli.js';",
+    "process.exitCode = await main(['run','--env','X=" + id + ":password','--',process.execPath,'-e',''],",
+    "{ credentialsFactory: async () => { process.stdout.write('opened'); throw new Error(); } });",
+  ].join('\n');
+  for (const settings of [{ NODE_DEBUG: 'child_process' }, { NODE_DEBUG: 'child*' }, { NODE_TLS_REJECT_UNAUTHORIZED: '0' }]) {
+    const env = { ...settings };
+    if (process.platform === 'win32') env.SystemRoot = process.env.SystemRoot;
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], { env, encoding: 'utf8' });
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, '');
+    assert.match(result.stderr, /insecure_environment/);
+  }
+});
+
+test('run uses one revision for different fields and never launches after a mid-read change', async t => {
+  const calls = [];
+  let changed = false;
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const body = JSON.parse(options.body);
+    calls.push(body);
+    if (url.endsWith('items/info')) return Response.json({ status: 'success', data: { id, revision: 'v1', can_manage: false } });
+    if (changed && body.field === 'password') return Response.json({ status: 'error', error_code: 'conflict' }, { status: 409 });
+    return Response.json({ status: 'success', data: { value: 'sample-' + body.field } });
+  });
+  for (changed of [false, true]) {
+    calls.length = 0;
+    const state = fixture(); state.saved = { ...saved, scope: 'shared' };
+    delete state.context.clientFactory;
+    let started = false;
+    state.context.child = async (_, env) => {
+      started = true;
+      assert.equal(env.USERNAME, 'sample-username'); assert.equal(env.PASS, 'sample-password');
+      return 0;
+    };
+    const args = ['run', '--env', 'USERNAME=' + id + ':username', '--env', 'PASS=' + id + ':password', '--', 'example'];
+    assert.equal(await main(args, state.context), changed ? 1 : 0);
+    assert.equal(started, !changed);
+    assert.deepEqual(calls.map(body => body.revision), [undefined, 'v1', 'v1']);
+    if (changed) assert.equal(JSON.parse(state.err).error, 'conflict');
+    assert.doesNotMatch(state.out + state.err, /sample-/);
+  }
+});
+
+test('cancelling an in-flight poll still receives and revokes the approval', async t => {
+  const state = fixture(); const calls = [];
+  delete state.context.clientFactory;
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const operation = url.split('/').at(-1); calls.push(operation);
+    if (operation === 'poll') process.emit('SIGINT');
+    options.signal.throwIfAborted();
+    const data = { start: device, poll: authorized, logout: { ok: true } }[operation];
+    return Response.json({ status: 'success', data });
+  });
+  assert.equal(await main(['login'], state.context), 130);
+  assert.deepEqual(calls, ['start', 'poll', 'logout']);
+  assert.equal(state.saved, null); assert.equal(state.out, '');
+  assert.doesNotMatch(state.err, /automatic revocation/);
+});
+
+test('cancelled reads do not emit secrets', async () => {
+  for (const command of ['get', 'totp']) {
+    const state = fixture(); state.saved = saved;
+    const controller = new AbortController();
+    state.context.signal = controller.signal;
+    state.context.clientFactory = () => ({ field: async () => {
+      controller.abort(); return command === 'totp' ? { code: '123456' } : 'synthetic-secret';
+    } });
+    assert.equal(await main([command, id, ...(command === 'get' ? ['--field', 'password'] : []), '--raw'], state.context), 130);
+    assert.equal(state.out, ''); assert.doesNotMatch(state.err, /123456|synthetic-secret/);
+  }
 });
 
 test('run reuses identical fields only within one invocation and clears its temporary environment', async () => {

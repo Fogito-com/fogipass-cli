@@ -50,7 +50,11 @@ class Tests(unittest.TestCase):
             creds.save(value)
             self.assertEqual(native.set_password.call_args.args[0:2], ('com.fogito.fogipass.cli', 'dev'))
             self.assertEqual(creds.load(), value)
-            creds.delete(); native.delete_password.assert_called_once()
+            with self.assertRaises(CredentialError):
+                creds.delete()
+            native.get_password.side_effect = [json.dumps(value), None]
+            creds.delete()
+            self.assertEqual(native.delete_password.call_count, 2)
 
     def test_raw_and_json_output(self):
         output = io.StringIO()
@@ -60,6 +64,17 @@ class Tests(unittest.TestCase):
         with contextlib.redirect_stdout(output): emit('exact', True)
         self.assertEqual(output.getvalue(), 'exact')
         with self.assertRaises(ValueError): emit({}, True)
+
+    def test_no_terminal_controls_in_raw_output(self):
+        terminal = io.StringIO()
+        terminal.isatty = lambda: True
+        with contextlib.redirect_stdout(terminal), self.assertRaises(ApiError):
+            emit("synthetic\x1b[2J", True)
+        self.assertEqual(terminal.getvalue(), "")
+        pipe = io.StringIO()
+        with contextlib.redirect_stdout(pipe):
+            emit("synthetic\x1b[2J", True)
+        self.assertEqual(pipe.getvalue(), "synthetic\x1b[2J")
 
     def test_environment_binding(self):
         self.assertEqual(binding('SERVICE_PASSWORD=' + 'a' * 24 + ':password'), ('SERVICE_PASSWORD', 'a' * 24, 'password'))
@@ -72,6 +87,39 @@ class Tests(unittest.TestCase):
             client.return_value.request.side_effect = ApiError('unavailable', 'Offline', 503)
             with self.assertRaises(SystemExit): main()
         creds.delete.assert_not_called()
+
+    def test_logout_requires_confirmed_revocation(self):
+        for status, body, remove in [
+                (401, b'not-json', False),
+                (401, b'{"status":"error","error_code":"authentication_required"}', False),
+                (401, b'{"status":"error","error_code":"connection_expired"}', True),
+                (200, b'{"status":"success","data":{"ok":false}}', False),
+                (200, b'{"status":"success","data":{"ok":true}}', True)]:
+            creds = Mock()
+            creds.load.return_value = {"access_token": "a" * 24 + "." + "b" * 64}
+            response = io.BytesIO(body)
+            response.status = status
+            client = Client()
+            client.opener = Mock()
+            client.opener.open.return_value = response
+            with patch('sys.argv', ['fogipass', 'logout']), patch('fogipass_cli.cli.Credentials', return_value=creds), \
+                    patch('fogipass_cli.cli.Client', return_value=client), contextlib.redirect_stderr(io.StringIO()), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                if remove:
+                    main()
+                else:
+                    with self.assertRaises(SystemExit):
+                        main()
+            self.assertEqual(creds.delete.called, remove)
+
+    def test_run_reuses_revision_for_different_fields(self):
+        client = Client()
+        client.request = Mock(side_effect=[{'id': 'a' * 24, 'revision': 'one'}, {'value': 'sample'}, {'value': 'other'}])
+        revisions = {}
+        for field in ['username', 'password']:
+            client.field('a' * 24, field, revisions=revisions)
+        self.assertEqual(client.request.call_count, 3)
+        self.assertEqual(client.request.call_args.args[1]['revision'], 'one')
 
     def test_login_never_prints_token(self):
         args = parser().parse_args(['login', '--no-browser', '--name', 'Fixture'])
@@ -97,7 +145,7 @@ class Tests(unittest.TestCase):
         result = metadata_list({'items': [item], 'folders': [item], 'count': 1, 'token': 'synthetic-secret'})
         self.assertNotIn('synthetic-secret', json.dumps(result))
         self.assertIsNone(result['items'][0]['folder_id'])
-        for field in ['totp', 'uris', 'custom_fields', 'bad-field']:
+        for field in ['totp', 'totp_seed', 'totp_secret', 'passkey', 'passkeys', 'uris', 'custom_fields', 'bad-field']:
             with self.assertRaises(ValueError): client.field(item['id'], field)
         self.assertEqual(client.request.call_count, 2)
 

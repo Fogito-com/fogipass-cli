@@ -10,7 +10,7 @@ TOKEN = r"[a-f0-9]{24}\.[a-f0-9]{64}"
 def validate_field(field):
     if not isinstance(field, str) or not re.fullmatch(r"[a-z_][a-z0-9_]{0,63}", field):
         raise ValueError("Invalid field name")
-    if field in {"totp", "uris", "custom_fields"}:
+    if field in {"totp", "totp_seed", "totp_secret", "uris", "custom_fields", "passkey", "passkeys"}:
         raise ValueError("Choose a text field. Use fogipass totp for codes; seeds are not available.")
 
 
@@ -73,9 +73,18 @@ class Client:
             with response:
                 status = response.status
                 raw = response.read(1048577)
+            if status == 401 and len(raw) <= 1048576:
+                try:
+                    error = json.loads(raw)
+                except (ValueError, RecursionError):
+                    error = None
+                if isinstance(error, dict) and error.get("status") == "error":
+                    if error.get("error_code") == "connection_expired":
+                        raise ApiError("connection_expired", "Connection expired or revoked. Run fogipass logout, then login.", 401)
+                    if error.get("error_code") == "authentication_required":
+                        raise ApiError("authentication_required", "Refresh this session in FogiPass Settings > Authorized connections.", 401)
             if status != 200:
                 code, message = {
-                    401: ("connection_expired", "Connection expired or revoked. Run fogipass logout, then login."),
                     403: ("access_denied", "Access was denied. Check your FogiPass permissions."),
                     404: ("not_found", "The item or authorization is unavailable."),
                     409: ("conflict", "The item changed. Retry to read its current revision."),
@@ -97,17 +106,24 @@ class Client:
         except (OSError, ValueError, urllib.error.URLError) as error:
             raise ApiError("connection_failed", "Cannot reach FogiPass securely. Check your network and try again.") from error
 
-    def field(self, item_id, field=None, totp=False):
+    def field(self, item_id, field=None, totp=False, revisions=None):
         if not isinstance(item_id, str) or not re.fullmatch(r"[a-f0-9]{24}", item_id):
             raise ValueError("Invalid item ID")
         if field is not None:
             validate_field(field)
-        item = metadata(self.request("items/info", {"id": item_id}))
-        if item["id"] != item_id:
-            raise ValueError("Invalid metadata response")
-        if field is None and not totp:
-            return item
-        result = self.request("items/reveal", {"id": item_id, "revision": item["revision"],
+        revision = revisions.get(item_id) if revisions is not None else None
+        if revision is None or field is None:
+            item = metadata(self.request("items/info", {"id": item_id}))
+            if item["id"] != item_id:
+                raise ValueError("Invalid metadata response")
+            if field is None and not totp:
+                return item
+            revision = item.get("revision")
+            if not revision:
+                raise ValueError("Missing item revision")
+            if revisions is not None:
+                revisions[item_id] = revision
+        result = self.request("items/reveal", {"id": item_id, "revision": revision,
                                                "purpose": "totp" if totp else "copy", "field": field})
         if totp:
             code = result.get("totp")

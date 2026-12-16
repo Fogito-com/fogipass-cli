@@ -21,7 +21,8 @@ test('keychain JSON roundtrip stores only required fields', async () => {
 });
 
 test('invalid or missing keychain expiry cannot become an until-revoked credential', async () => {
-  for (const expires_at of [undefined, false, 0, '', 'null', 'not-a-date', '2030-02-29T00:00:00Z']) {
+  for (const expires_at of [undefined, false, 0, '', 'null', 'not-a-date', '2030-02-29T00:00:00Z',
+    '2030-01-01', '2030-01-01T00:00:00', '2030-01-01T24:00:00Z', '2030-01-01 10:00:00 GMT']) {
     const invalid = { ...value, expires_at };
     const credentials = new Credentials({ getPassword: async () => JSON.stringify(invalid) });
     await assert.rejects(credentials.load(), { code: 'invalid_credential' });
@@ -36,6 +37,11 @@ test('locked, unavailable and malformed keychains never fall back to files', asy
     await assert.rejects(new Credentials(entry)[operation](value), error => error.code === 'keychain_unavailable' && !error.message.includes('synthetic-private-error'));
   }
   for (const raw of ['bad json', '[]', '{}', '{"access_token":"bad"}']) await assert.rejects(new Credentials({ getPassword: async () => raw }).load());
+});
+
+test('silent keychain deletion failure cannot report success', async () => {
+  const credentials = new Credentials({ getPassword: async () => JSON.stringify(value), deletePassword: async () => {} });
+  await assert.rejects(credentials.delete(), { code: 'keychain_unavailable' });
 });
 
 test('native backend selection explicitly requires Linux Secret Service', async () => {
